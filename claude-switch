@@ -1,0 +1,186 @@
+#!/bin/bash
+# Switch between multiple Claude Code accounts on macOS.
+# Manages profiles by swapping ~/.claude.json and Keychain credentials.
+
+set -e
+
+PROFILES_DIR="$HOME/.claude-profiles"
+CONFIG_FILE="$HOME/.claude.json"
+KEYCHAIN_SERVICE="Claude Code-credentials"
+KEYCHAIN_ACCOUNT="$USER"
+
+usage() {
+    echo "Usage: claude-switch <command> [profile]"
+    echo ""
+    echo "Commands:"
+    echo "  save <profile>    Save current session as a named profile"
+    echo "  use <profile>     Switch to a saved profile"
+    echo "  delete <profile>  Delete a saved profile"
+    echo "  list              List available profiles"
+    echo "  current           Show current account"
+    echo ""
+    echo "Example:"
+    echo "  claude-switch save work"
+    echo "  claude-switch save personal"
+    echo "  claude-switch use work"
+}
+
+check_dependencies() {
+    if ! command -v jq &> /dev/null; then
+        echo "Error: jq is required but not installed"
+        echo "Install with: brew install jq"
+        exit 1
+    fi
+}
+
+get_current_email() {
+    if [[ -f "$CONFIG_FILE" ]]; then
+        jq -r '.oauthAccount.emailAddress // "not logged in"' "$CONFIG_FILE" 2>/dev/null || echo "not logged in"
+    else
+        echo "not logged in"
+    fi
+}
+
+get_token() {
+    security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" -w 2>/dev/null || echo ""
+}
+
+save_profile() {
+    local profile="$1"
+    if [[ -z "$profile" ]]; then
+        echo "Error: Profile name required"
+        usage
+        exit 1
+    fi
+
+    local profile_dir="$PROFILES_DIR/$profile"
+    mkdir -p "$profile_dir"
+
+    if [[ ! -f "$CONFIG_FILE" ]]; then
+        echo "Error: No ~/.claude.json found. Are you logged in?"
+        exit 1
+    fi
+    cp "$CONFIG_FILE" "$profile_dir/claude.json"
+
+    local token
+    token=$(get_token)
+    if [[ -z "$token" ]]; then
+        echo "Error: No token found in Keychain. Are you logged in?"
+        exit 1
+    fi
+    echo "$token" > "$profile_dir/token"
+    chmod 600 "$profile_dir/token"
+
+    local email
+    email=$(get_current_email)
+    echo "$email" > "$profile_dir/email"
+
+    echo "Saved profile '$profile' ($email)"
+}
+
+use_profile() {
+    local profile="$1"
+    if [[ -z "$profile" ]]; then
+        echo "Error: Profile name required"
+        usage
+        exit 1
+    fi
+
+    local profile_dir="$PROFILES_DIR/$profile"
+    if [[ ! -d "$profile_dir" ]]; then
+        echo "Error: Profile '$profile' not found"
+        echo ""
+        list_profiles
+        exit 1
+    fi
+
+    if [[ ! -f "$profile_dir/claude.json" ]] || [[ ! -f "$profile_dir/token" ]]; then
+        echo "Error: Profile '$profile' is incomplete (missing config or token)"
+        exit 1
+    fi
+
+    cp "$profile_dir/claude.json" "$CONFIG_FILE"
+
+    local token
+    token=$(cat "$profile_dir/token")
+
+    security delete-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" 2>/dev/null || true
+    security add-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" -w "$token"
+
+    local email
+    email=$(cat "$profile_dir/email" 2>/dev/null || get_current_email)
+    echo "Switched to profile '$profile' ($email)"
+}
+
+delete_profile() {
+    local profile="$1"
+    if [[ -z "$profile" ]]; then
+        echo "Error: Profile name required"
+        usage
+        exit 1
+    fi
+
+    local profile_dir="$PROFILES_DIR/$profile"
+    if [[ ! -d "$profile_dir" ]]; then
+        echo "Error: Profile '$profile' not found"
+        exit 1
+    fi
+
+    rm -rf "$profile_dir"
+    echo "Deleted profile '$profile'"
+}
+
+list_profiles() {
+    local current_email
+    current_email=$(get_current_email)
+
+    if [[ ! -d "$PROFILES_DIR" ]] || [[ -z "$(ls -A "$PROFILES_DIR" 2>/dev/null)" ]]; then
+        echo "No profiles saved yet"
+        return
+    fi
+
+    echo "Available profiles:"
+    for profile_dir in "$PROFILES_DIR"/*/; do
+        if [[ -d "$profile_dir" ]]; then
+            local profile
+            profile=$(basename "$profile_dir")
+            local email
+            email=$(cat "$profile_dir/email" 2>/dev/null || echo "unknown")
+            local marker=""
+            if [[ "$email" == "$current_email" ]]; then
+                marker=" (active)"
+            fi
+            echo "  $profile: $email$marker"
+        fi
+    done
+}
+
+show_current() {
+    local email
+    email=$(get_current_email)
+    echo "Current account: $email"
+}
+
+check_dependencies
+
+case "${1:-}" in
+    save)
+        save_profile "$2"
+        ;;
+    use)
+        use_profile "$2"
+        ;;
+    delete)
+        delete_profile "$2"
+        ;;
+    list)
+        list_profiles
+        ;;
+    current)
+        show_current
+        ;;
+    *)
+        usage
+        exit 1
+        ;;
+esac
