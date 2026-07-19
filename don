@@ -29,6 +29,15 @@ usage() {
     echo "  providers         Show provider detection status"
     echo "  token claude      Print the live Claude OAuth access token"
     echo ""
+    echo "Proxy (multi-vendor models in Claude Code):"
+    echo "  setup             One-time install of the local LiteLLM proxy"
+    echo "  proxy start       Start the proxy in the background"
+    echo "  proxy stop        Stop the proxy"
+    echo "  proxy status      Show proxy state and available models"
+    echo "  proxy logs        Tail the proxy log"
+    echo "  login chatgpt     One-time ChatGPT subscription sign-in"
+    echo "  claude [args]     Launch Claude Code through the proxy (auto-starts it)"
+    echo ""
     echo "Options:"
     echo "  --only a,b        Restrict save/use to listed providers"
     echo "  --skip a,b        Exclude listed providers from save/use"
@@ -36,6 +45,7 @@ usage() {
     echo "Example:"
     echo "  don save personal"
     echo "  don use work"
+    echo "  don claude"
 }
 
 # --- provider selection -----------------------------------------------------
@@ -256,13 +266,162 @@ show_token() {
     esac
 }
 
+# --- proxy management -------------------------------------------------------
+
+PROXY_PID_FILE="$DON_HOME/proxy.pid"
+PROXY_LOG_FILE="$DON_HOME/logs/proxy.log"
+
+proxy_port() {
+    local port=""
+    if [[ -f "$DON_ACTIVE_DIR/litellm.env" ]]; then
+        port=$(grep '^LITELLM_PORT=' "$DON_ACTIVE_DIR/litellm.env" 2>/dev/null | cut -d= -f2)
+    fi
+    echo "${LITELLM_PORT:-${port:-4000}}"
+}
+
+proxy_healthy() {
+    curl -s -o /dev/null -m 2 "http://localhost:$(proxy_port)/health/liveliness"
+}
+
+proxy_start() {
+    if proxy_healthy; then
+        echo "Proxy already running on port $(proxy_port)"
+        return 0
+    fi
+    if [[ ! -x "$DON_ROOT/litellm/.venv/bin/litellm" ]]; then
+        die "proxy not installed. Run: don setup"
+    fi
+
+    mkdir -p "$(dirname "$PROXY_LOG_FILE")"
+    nohup "$DON_ROOT/litellm/start-proxy.sh" > "$PROXY_LOG_FILE" 2>&1 &
+    echo $! > "$PROXY_PID_FILE"
+
+    echo "Starting proxy on port $(proxy_port)..."
+    local i
+    for i in $(seq 1 90); do
+        if proxy_healthy; then
+            echo "Proxy ready (log: $PROXY_LOG_FILE)"
+            return 0
+        fi
+        if ! kill -0 "$(cat "$PROXY_PID_FILE")" 2>/dev/null; then
+            echo "" >&2
+            tail -5 "$PROXY_LOG_FILE" >&2
+            die "proxy exited during startup (full log: $PROXY_LOG_FILE)"
+        fi
+        sleep 2
+    done
+    die "proxy did not become healthy (log: $PROXY_LOG_FILE)"
+}
+
+proxy_stop() {
+    local stopped=1
+    if [[ -f "$PROXY_PID_FILE" ]]; then
+        local pid
+        pid=$(cat "$PROXY_PID_FILE")
+        if kill "$pid" 2>/dev/null; then
+            stopped=0
+        fi
+        rm -f "$PROXY_PID_FILE"
+    fi
+    # Catch proxies started outside don (or orphaned workers).
+    if pkill -f "$DON_ROOT/litellm/.venv/bin/litellm" 2>/dev/null; then
+        stopped=0
+    fi
+    if [[ $stopped -eq 0 ]]; then
+        echo "Proxy stopped"
+    else
+        echo "Proxy was not running"
+    fi
+}
+
+proxy_status() {
+    local port
+    port=$(proxy_port)
+    if ! proxy_healthy; then
+        echo "Proxy: not running (port $port)"
+        return 0
+    fi
+    echo "Proxy: running on port $port"
+    if [[ -f "$DON_ACTIVE_DIR/litellm.env" ]]; then
+        echo "Profile: $(grep '^DON_ACTIVE_PROFILE=' "$DON_ACTIVE_DIR/litellm.env" | cut -d= -f2)"
+    fi
+    local key models
+    key=$(grep '^LITELLM_MASTER_KEY=' "$DON_ACTIVE_DIR/litellm.env" 2>/dev/null | cut -d= -f2)
+    models=$(curl -s -m 5 "http://localhost:$port/v1/models" \
+        -H "Authorization: Bearer ${key:-sk-litellm-local}" | jq -r '.data[].id' 2>/dev/null | paste -sd ' ' -)
+    if [[ -n "$models" ]]; then
+        echo "Models: $models"
+    fi
+}
+
+proxy_logs() {
+    [[ -f "$PROXY_LOG_FILE" ]] || die "no proxy log at $PROXY_LOG_FILE"
+    tail -f "$PROXY_LOG_FILE"
+}
+
+proxy_cmd() {
+    case "${1:-}" in
+        start)  proxy_start ;;
+        stop)   proxy_stop ;;
+        status) proxy_status ;;
+        logs)   proxy_logs ;;
+        *)      die "usage: don proxy start|stop|status|logs" ;;
+    esac
+}
+
+run_setup() {
+    "$DON_ROOT/litellm/setup.sh"
+}
+
+login_cmd() {
+    case "${1:-}" in
+        chatgpt)
+            proxy_stop > /dev/null 2>&1 || true
+            echo "Starting proxy with ChatGPT sign-in. Complete the device-code"
+            echo "login shown below, then press Ctrl-C and run: don proxy start"
+            echo ""
+            CHATGPT_LOGIN=1 "$DON_ROOT/litellm/start-proxy.sh"
+            ;;
+        *) die "usage: don login chatgpt" ;;
+    esac
+}
+
+launch_claude() {
+    if ! proxy_healthy; then
+        proxy_start
+    fi
+    exec "$DON_ROOT/litellm/launch-claude.sh" "$@"
+}
+
 # --- main -------------------------------------------------------------------
 
 check_dependencies
 
 COMMAND="${1:-}"
-PROFILE_ARG="${2:-}"
-shift $(( $# > 0 ? 1 : 0 ))
+[[ $# -gt 0 ]] && shift
+
+# Commands that pass their arguments straight through.
+case "$COMMAND" in
+    claude)
+        migrate_v1_profiles
+        launch_claude "$@"
+        ;;
+    proxy)
+        migrate_v1_profiles
+        proxy_cmd "$@"
+        exit $?
+        ;;
+    login)
+        login_cmd "$@"
+        exit $?
+        ;;
+    setup)
+        run_setup
+        exit $?
+        ;;
+esac
+
+PROFILE_ARG="${1:-}"
 [[ $# -gt 0 ]] && shift
 
 while [[ $# -gt 0 ]]; do

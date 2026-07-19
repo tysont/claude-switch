@@ -111,6 +111,36 @@ setup() {
     [ "$output" = "true" ]
 }
 
+@test "proxy without subcommand errors with usage" {
+    run don proxy
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"don proxy start|stop|status|logs"* ]]
+}
+
+@test "proxy status reports not running" {
+    LITELLM_PORT=45999 run don proxy status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"not running"* ]]
+}
+
+@test "proxy stop when not running is graceful" {
+    LITELLM_PORT=45999 run don proxy stop
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"was not running"* ]]
+}
+
+@test "login without valid target errors" {
+    run don login
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"don login chatgpt"* ]]
+}
+
+@test "usage lists proxy commands" {
+    run don
+    [[ "$output" == *"proxy start"* ]]
+    [[ "$output" == *"claude [args]"* ]]
+}
+
 @test "use profile without profile.json errors" {
     mkdir -p "$DON_HOME/profiles/broken/claude"
     run don use broken

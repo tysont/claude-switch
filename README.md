@@ -67,17 +67,21 @@ Profiles in `~/.claude-profiles/` are migrated automatically the first time
 
 ## Multi-vendor proxy (optional)
 
-The `litellm/` directory runs a local [LiteLLM](https://docs.litellm.ai/)
-proxy that fronts Anthropic and OpenAI models behind one Anthropic-compatible
-endpoint, so Claude Code's `/model` (and OpenCode) can select models from
-either vendor — including cross-vendor subagents (a Claude parent dispatching
-a GPT subagent and vice versa, verified working).
+don runs a local [LiteLLM](https://docs.litellm.ai/) proxy that fronts
+Anthropic and OpenAI models behind one Anthropic-compatible endpoint, so
+Claude Code's `/model` (and OpenCode) can select models from either vendor —
+including cross-vendor subagents (a Claude parent dispatching a GPT subagent
+and vice versa, verified working).
 
 ```bash
-./litellm/setup.sh              # one-time: venv + pinned litellm
-./litellm/start-proxy.sh        # proxy on localhost:4000
-./litellm/launch-claude.sh      # Claude Code with /model listing both vendors
+don setup               # one-time install
+don claude              # launch Claude Code via the proxy (auto-starts it)
 ```
+
+`/model` inside that session lists both vendors' models ("From gateway").
+Manage the proxy directly with `don proxy start|stop|status|logs`. The
+`litellm/` directory holds the implementation and `config.yaml` (edit it to
+change the model roster).
 
 Authentication, per model entry in `litellm/config.yaml`:
 
@@ -89,9 +93,8 @@ Authentication, per model entry in `litellm/config.yaml`:
   `OPENAI_API_KEY`.
 - **ChatGPT subscription** (`gpt-5.4`, `gpt-5.3-codex` via LiteLLM's
   `chatgpt` provider): OAuth device-code sign-in. Disabled until you run
-  `CHATGPT_LOGIN=1 ./litellm/start-proxy.sh` once and complete the login;
-  tokens are stored with the active profile so ChatGPT identity switches with
-  `don use`.
+  `don login chatgpt` once and complete the login; tokens are stored with the
+  active profile so ChatGPT identity switches with `don use`.
 
 Per-profile proxy settings live in the profile's `litellm/env` file
 (mode 600; if you'd rather not keep keys at rest there, leave it empty and
