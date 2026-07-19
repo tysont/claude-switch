@@ -83,6 +83,14 @@ Manage the proxy directly with `don proxy start|stop|status|logs`. The
 `litellm/` directory holds the implementation and `config.yaml` (edit it to
 change the model roster).
 
+If you launch Claude Code your own way (tmux wrappers, scripts), route it
+through the proxy by evaluating `don proxy env` in the launching context:
+
+```bash
+eval "$(don proxy env)"     # sets ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN,
+claude                      # and gateway model discovery for this shell
+```
+
 Authentication, per model entry in `litellm/config.yaml`:
 
 - **Anthropic** (`claude-*`): uses `ANTHROPIC_OAUTH_TOKEN`, which

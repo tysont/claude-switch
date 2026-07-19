@@ -129,6 +129,22 @@ setup() {
     [[ "$output" == *"was not running"* ]]
 }
 
+@test "proxy env prints export lines with defaults" {
+    run don proxy env
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"export ANTHROPIC_BASE_URL=http://localhost:4000"* ]]
+    [[ "$output" == *"export ANTHROPIC_AUTH_TOKEN=sk-litellm-local"* ]]
+    [[ "$output" == *"export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1"* ]]
+}
+
+@test "proxy env reflects active profile port and key" {
+    mkdir -p "$DON_HOME/active"
+    printf 'LITELLM_PORT=4321\nLITELLM_MASTER_KEY=sk-custom\n' > "$DON_HOME/active/litellm.env"
+    run don proxy env
+    [[ "$output" == *"http://localhost:4321"* ]]
+    [[ "$output" == *"ANTHROPIC_AUTH_TOKEN=sk-custom"* ]]
+}
+
 @test "login without valid target errors" {
     run don login
     [ "$status" -eq 1 ]

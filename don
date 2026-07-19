@@ -35,6 +35,7 @@ usage() {
     echo "  proxy stop        Stop the proxy"
     echo "  proxy status      Show proxy state and available models"
     echo "  proxy logs        Tail the proxy log"
+    echo "  proxy env         Print export lines for custom launchers"
     echo "  login chatgpt     One-time ChatGPT subscription sign-in"
     echo "  claude [args]     Launch Claude Code through the proxy (auto-starts it)"
     echo ""
@@ -359,13 +360,25 @@ proxy_logs() {
     tail -f "$PROXY_LOG_FILE"
 }
 
+# Prints export lines so any launcher can route Claude Code through the
+# proxy: eval "$(don proxy env)"
+proxy_env() {
+    local port key
+    port=$(proxy_port)
+    key=$(grep '^LITELLM_MASTER_KEY=' "$DON_ACTIVE_DIR/litellm.env" 2>/dev/null | cut -d= -f2)
+    echo "export ANTHROPIC_BASE_URL=http://localhost:$port"
+    echo "export ANTHROPIC_AUTH_TOKEN=${key:-sk-litellm-local}"
+    echo "export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1"
+}
+
 proxy_cmd() {
     case "${1:-}" in
         start)  proxy_start ;;
         stop)   proxy_stop ;;
         status) proxy_status ;;
         logs)   proxy_logs ;;
-        *)      die "usage: don proxy start|stop|status|logs" ;;
+        env)    proxy_env ;;
+        *)      die "usage: don proxy start|stop|status|logs|env" ;;
     esac
 }
 
