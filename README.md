@@ -1,6 +1,8 @@
 # don
 
-Put on an AI account context. `don` switches every AI credential on your
+> **don** (verb): to put on — as in *don your work hat*.
+
+`don` switches every AI credential on your
 machine between named profiles — Claude Code, Codex CLI, OpenCode, and an
 optional local LiteLLM proxy — so `don personal` and `don work` each restore a
 complete, consistent identity across tools.
