@@ -1,0 +1,8 @@
+{
+  "claudeAiOauth": {
+    "accessToken": "sk-ant-oat01-testtoken",
+    "refreshToken": "sk-ant-ort01-refresh",
+    "expiresAt": 9999999999999
+  },
+  "mcpOAuth": {}
+}

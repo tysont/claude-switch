@@ -1,0 +1,8 @@
+{
+  "anthropic": {
+    "type": "oauth"
+  },
+  "openai": {
+    "type": "api"
+  }
+}

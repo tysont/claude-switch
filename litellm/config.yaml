@@ -1,0 +1,59 @@
+# ABOUTME: LiteLLM proxy config that fronts Anthropic and OpenAI models so
+# ABOUTME: Claude Code and OpenCode can route to either vendor via one endpoint.
+
+model_list:
+  # -- Anthropic, authenticated with the token exported by start-proxy.sh.
+  #    ANTHROPIC_OAUTH_TOKEN holds either your Claude OAuth access token
+  #    (via `don token claude`) or a platform API key — LiteLLM handles both.
+  - model_name: "claude-fable-5"
+    litellm_params:
+      model: "anthropic/claude-fable-5"
+      api_key: os.environ/ANTHROPIC_OAUTH_TOKEN
+  - model_name: "claude-opus-4-8"
+    litellm_params:
+      model: "anthropic/claude-opus-4-8"
+      api_key: os.environ/ANTHROPIC_OAUTH_TOKEN
+  - model_name: "claude-sonnet-5"
+    litellm_params:
+      model: "anthropic/claude-sonnet-5"
+      api_key: os.environ/ANTHROPIC_OAUTH_TOKEN
+  - model_name: "claude-haiku-4-5-20251001"
+    litellm_params:
+      model: "anthropic/claude-haiku-4-5-20251001"
+      api_key: os.environ/ANTHROPIC_OAUTH_TOKEN
+
+  # Catch-all so any other Anthropic model ID (aliases resolved by Claude
+  # Code, dated snapshots, subagent overrides) still passes through.
+  - model_name: "claude-*"
+    litellm_params:
+      model: "anthropic/claude-*"
+      api_key: os.environ/ANTHROPIC_OAUTH_TOKEN
+
+  # -- OpenAI platform (pay-per-token API key).
+  - model_name: "gpt-5.6"
+    litellm_params:
+      model: "openai/gpt-5.6"
+      api_key: os.environ/OPENAI_API_KEY
+  - model_name: "gpt-4o"
+    litellm_params:
+      model: "openai/gpt-4o"
+      api_key: os.environ/OPENAI_API_KEY
+      # gpt-4o is not a reasoning model; drop the effort param Claude Code sends
+      additional_drop_params: ["reasoning_effort", "thinking", "reasoning"]
+
+  # -- ChatGPT subscription via LiteLLM's chatgpt provider. No api_key: the
+  #    first request triggers an OAuth device-code login in the proxy log;
+  #    tokens persist under CHATGPT_TOKEN_DIR (set per-profile by
+  #    start-proxy.sh). See README for terms-of-use considerations.
+  - model_name: "gpt-5.4"
+    litellm_params:
+      model: "chatgpt/gpt-5.4"
+  - model_name: "gpt-5.3-codex"
+    litellm_params:
+      model: "chatgpt/gpt-5.3-codex"
+
+litellm_settings:
+  drop_params: true # drop Anthropic-only params (e.g. cache_control) on OpenAI calls
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

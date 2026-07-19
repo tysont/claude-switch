@@ -1,0 +1,289 @@
+#!/bin/bash
+# ABOUTME: don — put on an AI account context. Switches credentials for Claude
+# ABOUTME: Code, Codex, OpenCode, and LiteLLM proxy env between named profiles.
+
+set -uo pipefail
+
+DON_ROOT="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" || echo "${BASH_SOURCE[0]}")")" &> /dev/null && pwd)"
+# When invoked via symlink, readlink gives the target; resolve lib/ from it.
+if [[ ! -f "$DON_ROOT/lib/common.sh" ]]; then
+    DON_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+
+source "$DON_ROOT/lib/common.sh"
+
+PROVIDERS=(claude codex opencode litellm)
+for p in "${PROVIDERS[@]}"; do
+    source "$DON_ROOT/providers/$p.sh"
+done
+
+usage() {
+    echo "Usage: don <command> [profile] [--only a,b] [--skip c]"
+    echo ""
+    echo "Commands:"
+    echo "  save <profile>    Save current credentials as a named profile"
+    echo "  use <profile>     Switch all providers to a saved profile"
+    echo "  delete <profile>  Delete a saved profile"
+    echo "  list              List available profiles"
+    echo "  current           Show current identity per provider"
+    echo "  providers         Show provider detection status"
+    echo "  token claude      Print the live Claude OAuth access token"
+    echo ""
+    echo "Options:"
+    echo "  --only a,b        Restrict save/use to listed providers"
+    echo "  --skip a,b        Exclude listed providers from save/use"
+    echo ""
+    echo "Example:"
+    echo "  don save personal"
+    echo "  don use work"
+}
+
+# --- provider selection -----------------------------------------------------
+
+ONLY=""
+SKIP=""
+
+provider_selected() {
+    local name="$1"
+    if [[ -n "$ONLY" ]]; then
+        [[ ",$ONLY," == *",$name,"* ]] || return 1
+    fi
+    if [[ -n "$SKIP" ]]; then
+        [[ ",$SKIP," == *",$name,"* ]] && return 1
+    fi
+    return 0
+}
+
+validate_provider_list() {
+    local list="$1" name known
+    [[ -z "$list" ]] && return 0
+    IFS=',' read -ra names <<< "$list"
+    for name in "${names[@]}"; do
+        known=false
+        for p in "${PROVIDERS[@]}"; do
+            [[ "$p" == "$name" ]] && known=true
+        done
+        [[ "$known" == true ]] || die "unknown provider '$name' (known: ${PROVIDERS[*]})"
+    done
+}
+
+# --- migration from claude-switch v1 layout ---------------------------------
+
+migrate_v1_profiles() {
+    [[ -d "$DON_V1_PROFILES_DIR" ]] || return 0
+
+    local migrated=0
+    for old_dir in "$DON_V1_PROFILES_DIR"/*/; do
+        [[ -d "$old_dir" ]] || continue
+        local name new_dir
+        name=$(basename "$old_dir")
+        new_dir="$DON_PROFILES_DIR/$name"
+        [[ -d "$new_dir" ]] && continue
+        [[ -f "$old_dir/claude.json" ]] || continue
+
+        mkdir -p "$new_dir/claude"
+        cp "$old_dir/claude.json" "$new_dir/claude/claude.json"
+        if [[ -f "$old_dir/token" ]]; then
+            cp "$old_dir/token" "$new_dir/claude/token"
+            chmod 600 "$new_dir/claude/token"
+        fi
+        if [[ -f "$old_dir/email" ]]; then
+            cp "$old_dir/email" "$new_dir/claude/email"
+        fi
+        write_profile_manifest "$new_dir"
+        migrated=$((migrated + 1))
+    done
+
+    if [[ $migrated -gt 0 ]]; then
+        echo "Migrated $migrated profile(s) from $DON_V1_PROFILES_DIR (originals left in place)"
+    fi
+}
+
+# --- profile manifest -------------------------------------------------------
+
+write_profile_manifest() {
+    local profile_dir="$1"
+    local providers_json="[]"
+    for p in "${PROVIDERS[@]}"; do
+        if [[ -d "$profile_dir/$p" ]]; then
+            providers_json=$(echo "$providers_json" | jq --arg p "$p" '. + [$p]')
+        fi
+    done
+    jq -n --argjson providers "$providers_json" \
+        '{version: 2, providers: $providers}' > "$profile_dir/profile.json"
+}
+
+require_profile_name() {
+    if [[ -z "${1:-}" ]]; then
+        echo "Error: Profile name required" >&2
+        usage
+        exit 1
+    fi
+}
+
+# --- commands ---------------------------------------------------------------
+
+save_profile() {
+    local profile="$1"
+    require_profile_name "$profile"
+
+    local profile_dir="$DON_PROFILES_DIR/$profile"
+    mkdir -p "$profile_dir"
+
+    local saved=0
+    for p in "${PROVIDERS[@]}"; do
+        provider_selected "$p" || continue
+        if ! "${p}_detect"; then
+            echo "  $p: skipped (not installed)"
+            continue
+        fi
+        "${p}_save" "$profile_dir"
+        case $? in
+            0) echo "  $p: saved"; saved=$((saved + 1)) ;;
+            2) echo "  $p: skipped (not logged in)" ;;
+            *) die "failed saving provider '$p'" ;;
+        esac
+    done
+
+    if [[ $saved -eq 0 ]]; then
+        rmdir "$profile_dir" 2>/dev/null || true
+        die "nothing to save (no provider had credentials)"
+    fi
+
+    write_profile_manifest "$profile_dir"
+    echo "Saved profile '$profile'"
+}
+
+use_profile() {
+    local profile="$1"
+    require_profile_name "$profile"
+
+    local profile_dir="$DON_PROFILES_DIR/$profile"
+    if [[ ! -d "$profile_dir" ]]; then
+        echo "Error: Profile '$profile' not found" >&2
+        echo "" >&2
+        list_profiles >&2
+        exit 1
+    fi
+    if [[ ! -f "$profile_dir/profile.json" ]]; then
+        die "profile '$profile' has no profile.json (corrupt or unmigrated)"
+    fi
+
+    local restored=0
+    for p in "${PROVIDERS[@]}"; do
+        provider_selected "$p" || continue
+        "${p}_restore" "$profile_dir"
+        case $? in
+            0) echo "  $p: restored"; restored=$((restored + 1)) ;;
+            2) : ;; # profile has no data for this provider
+            *) die "failed restoring provider '$p'" ;;
+        esac
+    done
+
+    if [[ $restored -eq 0 ]]; then
+        die "profile '$profile' had no restorable provider data"
+    fi
+
+    echo "Switched to profile '$profile'"
+}
+
+delete_profile() {
+    local profile="$1"
+    require_profile_name "$profile"
+
+    local profile_dir="$DON_PROFILES_DIR/$profile"
+    if [[ ! -d "$profile_dir" ]]; then
+        die "Profile '$profile' not found"
+    fi
+
+    rm -rf "$profile_dir"
+    echo "Deleted profile '$profile'"
+}
+
+list_profiles() {
+    if [[ ! -d "$DON_PROFILES_DIR" ]] || [[ -z "$(ls -A "$DON_PROFILES_DIR" 2>/dev/null)" ]]; then
+        echo "No profiles saved yet"
+        return
+    fi
+
+    local current_email
+    current_email=$(claude_email)
+
+    echo "Available profiles:"
+    for profile_dir in "$DON_PROFILES_DIR"/*/; do
+        [[ -d "$profile_dir" ]] || continue
+        local profile marker=""
+        profile=$(basename "$profile_dir")
+        if [[ -f "$profile_dir/claude/email" ]] && \
+           [[ "$(cat "$profile_dir/claude/email")" == "$current_email" ]]; then
+            marker=" (active)"
+        fi
+        echo "  $profile$marker"
+        for p in "${PROVIDERS[@]}"; do
+            local desc
+            desc=$("${p}_describe" "$profile_dir")
+            if [[ -n "$desc" ]]; then
+                echo "    $desc"
+            fi
+        done
+    done
+}
+
+show_current() {
+    for p in "${PROVIDERS[@]}"; do
+        if "${p}_detect"; then
+            echo "  $p: $("${p}_current")"
+        else
+            echo "  $p: not installed"
+        fi
+    done
+}
+
+show_providers() {
+    for p in "${PROVIDERS[@]}"; do
+        if "${p}_detect"; then
+            echo "  $p: detected ($("${p}_current"))"
+        else
+            echo "  $p: not detected"
+        fi
+    done
+}
+
+show_token() {
+    case "${1:-}" in
+        claude) claude_token ;;
+        *) die "usage: don token claude" ;;
+    esac
+}
+
+# --- main -------------------------------------------------------------------
+
+check_dependencies
+
+COMMAND="${1:-}"
+PROFILE_ARG="${2:-}"
+shift $(( $# > 0 ? 1 : 0 ))
+[[ $# -gt 0 ]] && shift
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --only) ONLY="${2:-}"; shift 2 ;;
+        --skip) SKIP="${2:-}"; shift 2 ;;
+        *) die "unknown option '$1'" ;;
+    esac
+done
+validate_provider_list "$ONLY"
+validate_provider_list "$SKIP"
+
+migrate_v1_profiles
+
+case "$COMMAND" in
+    save)      save_profile "$PROFILE_ARG" ;;
+    use)       use_profile "$PROFILE_ARG" ;;
+    delete)    delete_profile "$PROFILE_ARG" ;;
+    list)      list_profiles ;;
+    current)   show_current ;;
+    providers) show_providers ;;
+    token)     show_token "$PROFILE_ARG" ;;
+    *)         usage; exit 1 ;;
+esac

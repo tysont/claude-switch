@@ -1,0 +1,4 @@
+.DS_Store
+litellm/.venv/
+litellm/.test-proxy.log
+litellm/.config.effective.yaml
